@@ -5,12 +5,13 @@ BUILD_DIR := build
 BIN_DIR := $(BUILD_DIR)/bin
 TESTS_DIR := tests
 CUNIT_INCLUDE_DIR := /opt/homebrew/Cellar/cunit/2.1-3/include/
+SDL3_INCLUDE_DIR := /opt/homebrew/Cellar/sdl3/3.4.0/include/
 UNIT_TESTS_DIR := $(TESTS_DIR)/unit
 TESTS_BUILD_DIR := $(BUILD_DIR)/tests
 
 # Compiler and flags
 CC := clang
-CFLAGS := -Wall -I $(INCLUDE_DIR) -I $(TESTS_DIR) -I $(CUNIT_INCLUDE_DIR) -g3 -std=c2x
+CFLAGS := -Wall -I $(INCLUDE_DIR) -I $(TESTS_DIR) -I $(CUNIT_INCLUDE_DIR) -I $(SDL3_INCLUDE_DIR) -g3 -std=c2x
 LDFLAGS := -L/opt/homebrew/Cellar/cunit/2.1-3/lib/ -lcunit
 
 # Source files, object files, and executable
