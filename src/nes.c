@@ -18,7 +18,7 @@ uint8_t* memory;
 #define MAX_SIZE 50
 
 // Global cycle count variable for synchronizing the CPU, PPU, and APU
-uint64_t cycles = 0;
+uint64_t cpu_cycles = 0;
 
 int loadFile(uint8_t* mem, int start_addr, const char* file_path);
 int intToBin(uint8_t n);
@@ -30,15 +30,24 @@ void delayCycles(int cycles);
 int main(int argc, char** argv) {
     bool opt_disassemble = false, opt_run = false, opt_cart = false, opt_emu = false;
 
-    Processor processor;
+    // Initialize CPU
+    Processor processor = {0};
     // Set registers to default values
     processor.PC = 0x0600;
     processor.S = 0xFF;
     processor.P = 0x30;
-    processor.A = 0x0;
-    processor.X = 0x0;
-    processor.Y = 0x0;
+    // processor.A = 0x0;
+    // processor.X = 0x0;
+    // processor.Y = 0x0;
 
+    // Initialize PPU
+    PPU ppu = {0};  // Most PPU fields are initialized to 0
+    ppu.scanline = 261;
+    ppu.w = false;
+    ppu.nmi_occurred = false;
+    ppu.nmi_output = false;
+
+    // Initialize Cartridge
     Cartridge cartridge;
     cartridge.trainer = NULL;
     cartridge.prg_rom = NULL;
@@ -100,7 +109,7 @@ int main(int argc, char** argv) {
             Instruction instr = parseInstruction(memory, processor.PC);
             executeInstruction(instr, &memory, &processor);
             processor.PC += instr.length;
-            cycles += instr.cycles;
+            cpu_cycles += instr.cycles;
         }
 
         printf("-------- Debug Output --------\n");
@@ -193,8 +202,15 @@ int main(int argc, char** argv) {
             // Add additional processor cycles if the instruction crosses a page
             addAdditionalCycles(&instr, processor, old_PC);
 
-            cycles += instr.cycles;
-            delayCycles(instr.cycles);
+            for (int i = 0; i < instr.cycles; i++) {
+                cpu_cycles++;
+
+                for (int j = 0; j < 3; j++) {
+                    // Step PPU cycle
+
+                    // Handle NMI
+                }
+            }
         }
     }
 
