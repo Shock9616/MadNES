@@ -32,16 +32,14 @@ int main(int argc, char** argv) {
 
     // Initialize CPU
     Processor processor = {0};
-    // Set registers to default values
+    // Set registers to non-zero default values
     processor.PC = 0x0600;
     processor.S = 0xFF;
     processor.P = 0x30;
-    // processor.A = 0x0;
-    // processor.X = 0x0;
-    // processor.Y = 0x0;
 
     // Initialize PPU
-    PPU ppu = {0};  // Most PPU fields are initialized to 0
+    PPU ppu = {0};
+    // Set fields to non-zero default values
     ppu.scanline = 261;
     ppu.w = false;
     ppu.nmi_occurred = false;
