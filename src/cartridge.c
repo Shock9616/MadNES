@@ -1,5 +1,7 @@
 #include "cartridge.h"
 
+#include "logger.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +32,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
     FILE* rom_data = fopen(rom_path, "rb");
 
     if (!rom_data) {
-        fprintf(stderr, "ERROR: Failed to open rom file\n");
+        printLog("CART", "Failed to open rom file\n", "ERROR");
         return -1;
     }
 
@@ -39,7 +41,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate magic number
     if (read_size != 4 || memcmp(cart->magic_num, "NES\x1A", 4) != 0) {
-        fprintf(stderr, "ERROR: Failed to validate magic number\n");
+        printLog("CART", "Failed to validate magic number\n", "ERROR");
         return -2;
     }
 
@@ -48,7 +50,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate PRG-ROM size
     if (read_size != 1) {
-        fprintf(stderr, "ERROR: Failed to properly read PRG-ROM size\n");
+        printLog("CART", "Failed to properly read PRG-ROM size\n", "ERROR");
         return -3;
     }
 
@@ -57,7 +59,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate CHR-ROM size
     if (read_size != 1) {
-        fprintf(stderr, "ERROR: Failed to properly read CHR-ROM size\n");
+        printLog("CART", "Failed to properly read CHR-ROM size\n", "ERROR");
         return -4;
     }
 
@@ -66,7 +68,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate Flags 6
     if (read_size != 1) {
-        fprintf(stderr, "ERROR: Failed to properly read Flags 6\n");
+        printLog("CART", "Failed to properly read Flags 6\n", "ERROR");
         return -5;
     }
 
@@ -75,7 +77,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate Flags 7
     if (read_size != 1) {
-        fprintf(stderr, "ERROR: Failed to properly read Flags 7\n");
+        printLog("CART", "Failed to properly read Flags 7\n", "ERROR");
         return -6;
     }
 
@@ -84,7 +86,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate Flags 8
     if (read_size != 1) {
-        fprintf(stderr, "ERROR: Failed to properly read Flags 8\n");
+        printLog("CART", "Failed to properly read Flags 8\n", "ERROR");
         return -7;
     }
 
@@ -93,7 +95,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate Flags 9
     if (read_size != 1) {
-        fprintf(stderr, "ERROR: Failed to properly read Flags 9\n");
+        printLog("CART", "Failed to properly read Flags 9\n", "ERROR");
         return -8;
     }
 
@@ -102,7 +104,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate Flags 10
     if (read_size != 1) {
-        fprintf(stderr, "ERROR: Failed to properly read Flags 10\n");
+        printLog("CART", "Failed to properly read Flags 10\n", "ERROR");
         return -8;
     }
 
@@ -112,8 +114,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
     // Validate reserved bits
     if (read_size != 5 || cart->reserved[0] != 0 || cart->reserved[1] != 0 ||
         cart->reserved[2] != 0 || cart->reserved[3] != 0 || cart->reserved[4] != 0) {
-        fprintf(stderr, "ERROR: Failed to properly read reserved bits\n");
-        return -9;
+        printLog("CART", "Failed to properly read reserved bits\n", "WARN");
     }
 
     // If the trainer flag is set, read in the trainer section
@@ -123,7 +124,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
         // Validate trainer size
         if (read_size != 512) {
-            fprintf(stderr, "ERROR: Failed to properly read trainer\n");
+            printLog("CART", "Failed to properly read trainer\n", "ERROR");
             free(cart->trainer);
             return -10;
         }
@@ -137,7 +138,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate PRG-ROM read size
     if (read_size != cart->prg_rom_size * 16 * 1024) {
-        fprintf(stderr, "ERROR: Failed to properly read PRG-ROM");
+        printLog("CART", "Failed to properly read PRG-ROM", "ERROR");
         if (cart->trainer) {
             free(cart->trainer);
         }
@@ -151,7 +152,7 @@ int loadRom(Cartridge* cart, const char* rom_path) {
 
     // Validate CHR-ROM read size
     if (read_size != cart->chr_rom_size * 8 * 1024) {
-        fprintf(stderr, "ERROR: Failed to properly read CHR-ROM");
+        printLog("CART", "Failed to properly read CHR-ROM", "ERROR");
         if (cart->trainer) {
             free(cart->trainer);
         }
