@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MEMORY_SPACE (2000)  // 2kb of memory
+#define MEMORY_SPACE (64000)  // 64kb of memory
 
 // A 6502 processor has 5 registers: A, X, Y, the Stack Pointer, and the Program Counter
 typedef struct {
