@@ -7,6 +7,7 @@
 #include <CUnit/TestDB.h>
 #include <assert.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 // ---------- Test Setup/Cleanup ----------
@@ -88,7 +89,7 @@ void test_instr_bcc_clear() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -115,7 +116,7 @@ void test_instr_bcc_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 6);
 }
@@ -139,7 +140,7 @@ void test_instr_bcs_set() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0x31);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -154,7 +155,7 @@ void test_instr_bcs_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0x31);
     CU_ASSERT_EQUAL(cycles, 6);
 }
@@ -166,7 +167,7 @@ void test_instr_beq_eq() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0x32);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -193,7 +194,7 @@ void test_instr_beq_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0x32);
     CU_ASSERT_EQUAL(cycles, 6);
 }
@@ -205,7 +206,7 @@ void test_instr_bmi_neg() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0xB0);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -232,7 +233,7 @@ void test_instr_bmi_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0xB0);
     CU_ASSERT_EQUAL(cycles, 6);
 }
@@ -256,7 +257,7 @@ void test_instr_bne_neq() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -271,7 +272,7 @@ void test_instr_bne_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 6);
 }
@@ -283,7 +284,7 @@ void test_instr_bpl_pos() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -310,7 +311,7 @@ void test_instr_bpl_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 6);
 }
@@ -322,7 +323,7 @@ void test_instr_bvc_vclr() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -349,7 +350,7 @@ void test_instr_bvc_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0x30);
     CU_ASSERT_EQUAL(cycles, 6);
 }
@@ -373,7 +374,7 @@ void test_instr_bvs_vset() {
 
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x0600 + 0x42);
+    CU_ASSERT_EQUAL(processor.PC, 0x0602 + 0x42);
     CU_ASSERT_EQUAL(processor.P, 0x70);
     CU_ASSERT_EQUAL(cycles, 3);
 }
@@ -388,7 +389,7 @@ void test_instr_bvs_page() {
     simulateMainloop(&memory, &processor);
     simulateMainloop(&memory, &processor);
 
-    CU_ASSERT_EQUAL(processor.PC, 0x06F1 + 0x0F);
+    CU_ASSERT_EQUAL(processor.PC, 0x06F3 + 0x0F);
     CU_ASSERT_EQUAL(processor.P, 0x70);
     CU_ASSERT_EQUAL(cycles, 6);
 }
