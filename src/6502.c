@@ -864,6 +864,9 @@ Instruction parseInstruction(uint8_t* mem, uint16_t pc) {
         default:
             asprintf(&err_msg, "$%04x: Invalid opcode 0x%02x", pc, instruction.opcode);
             printLog("CPU", err_msg, "WARNING");
+            instruction.name = "???";
+            instruction.addr_mode = IMPL;
+            instruction.cycles = 2;
             break;
     }
 
@@ -1029,31 +1032,19 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
         // ---------- BCC ----------
         case 0x90:  // Relative
             if (getFlag('C', processor) == 0) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BCS ----------
         case 0xB0:  // Relative
             if (getFlag('C', processor) == 1) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BEQ ----------
         case 0xF0:  // Relative
             if (getFlag('Z', processor) == 1) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BIT ----------
@@ -1073,31 +1064,19 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
         // ---------- BMI ----------
         case 0x30:  // Relative
             if (getFlag('N', processor) == 1) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BNE ----------
         case 0xD0:
             if (getFlag('Z', processor) == 0) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BPL ----------
         case 0x10:
             if (getFlag('N', processor) == 0) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BRK ----------
@@ -1120,21 +1099,13 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
         // ---------- BVC ----------
         case 0x50:  // Relative
             if (getFlag('V', processor) == 0) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BVS ----------
         case 0x70:  // Relative
             if (getFlag('V', processor) == 1) {
-                if (instr.offset >= 0) {
-                    processor->PC = getAddr(instr, *mem, *processor) - instr.length;
-                } else {
-                    processor->PC = getAddr(instr, *mem, *processor);
-                }
+                processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- CLC ----------
@@ -1329,7 +1300,7 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
         // ---------- JSR ----------
         case 0x20:  // Absolute
             // Push the most significant byte first, then the least significant
-            stackPush((processor->PC >> 8) & 0xFF, mem, processor);
+            stackPush(((processor->PC + 2) >> 8) & 0xFF, mem, processor);
             stackPush((processor->PC + 2) & 0xFF, mem, processor);
 
             processor->PC = getAddr(instr, *mem, *processor) - instr.length;
