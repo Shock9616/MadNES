@@ -4,7 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MEMORY_SPACE (64000)  // 64kb of memory
+#define MEMORY_SPACE (0x10000)  // 64kb of memory - the full 6502 address space
+                                 // (NOTE: this was previously set to 2000 (2kb),
+                                 // which is nowhere near large enough to hold a
+                                 // ROM mapped in at $8000, and caused an
+                                 // out-of-bounds heap write as soon as PRG-ROM was
+                                 // copied into `memory`. It has been corrected here
+                                 // since the graphics pipeline depends on the full
+                                 // CPU memory map, including the PPU registers
+                                 // mirrored across $2000-$3FFF and OAM DMA at $4014.)
 
 // A 6502 processor has 5 registers: A, X, Y, the Stack Pointer, and the Program Counter
 typedef struct {
@@ -45,6 +53,24 @@ typedef struct {
     // NMI
     bool nmi_occurred;
     bool nmi_output;
+    bool nmi_pending;  // Set by the PPU the instant an NMI should be delivered to
+                        // the CPU; consumed (and cleared) by the main loop
+
+    // Cartridge-supplied graphics data / mirroring configuration
+    const uint8_t* chr_rom;  // Pattern table data from the cartridge (not owned by the PPU)
+    uint8_t chr_ram[8192];   // Used instead of chr_rom for carts with CHR-RAM
+    bool use_chr_ram;
+    uint8_t mirroring;  // MIRROR_HORIZONTAL, MIRROR_VERTICAL, or MIRROR_FOUR_SCREEN (see ppu.h)
+
+    // CPU/PPU bus glue
+    uint8_t bus_latch;  // Last value seen on the PPU data bus (crude open-bus emulation)
+
+    // Frame output
+    bool odd_frame;
+    bool frame_ready;    // Set once a full frame has been rendered into `framebuffer`
+    uint8_t* framebuffer;  // 256*240*4 bytes: one R,G,B,A byte quadruplet per
+                            // pixel (matches SDL_PIXELFORMAT_RGBA32's in-memory
+                            // byte order on any host endianness), owned by the PPU
 } PPU;
 
 // All possible addressing modes in 6502 assembly

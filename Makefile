@@ -5,14 +5,33 @@ BUILD_DIR := build
 BIN_DIR := $(BUILD_DIR)/bin
 TESTS_DIR := tests
 CUNIT_INCLUDE_DIR := /opt/homebrew/Cellar/cunit/2.1-3/include/
-SDL3_INCLUDE_DIR := /opt/homebrew/Cellar/sdl3/3.4.0/include/
+CUNIT_LIB_DIR := /opt/homebrew/Cellar/cunit/2.1-3/lib/
 UNIT_TESTS_DIR := $(TESTS_DIR)/unit
 TESTS_BUILD_DIR := $(BUILD_DIR)/tests
+
+# Locate SDL3 via `brew --prefix` instead of a hardcoded Cellar version
+# number, since that changes every time SDL3 is updated. Falls back to
+# pkg-config, and finally to the old hardcoded-ish /opt/homebrew/include
+# layout, in case Homebrew isn't what installed it.
+SDL3_PREFIX := $(shell brew --prefix sdl3 2>/dev/null)
+ifneq ($(SDL3_PREFIX),)
+    SDL3_INCLUDE_DIR := $(SDL3_PREFIX)/include/
+    SDL3_LIB_DIR := $(SDL3_PREFIX)/lib/
+else
+    SDL3_INCLUDE_DIR := $(shell pkg-config --variable=includedir sdl3 2>/dev/null)/
+    SDL3_LIB_DIR := $(shell pkg-config --variable=libdir sdl3 2>/dev/null)/
+    ifeq ($(strip $(SDL3_INCLUDE_DIR)),/)
+        SDL3_INCLUDE_DIR := /opt/homebrew/include/
+        SDL3_LIB_DIR := /opt/homebrew/lib/
+    endif
+endif
 
 # Compiler and flags
 CC := clang
 CFLAGS := -Wall -I $(INCLUDE_DIR) -I $(TESTS_DIR) -I $(CUNIT_INCLUDE_DIR) -I $(SDL3_INCLUDE_DIR) -g3 -std=c2x
-LDFLAGS := -L/opt/homebrew/Cellar/cunit/2.1-3/lib/ -lcunit
+# The graphics pipeline (video.c) links against SDL3 for windowing/rendering
+SDL_LDFLAGS := -L$(SDL3_LIB_DIR) -lSDL3
+LDFLAGS := -L$(CUNIT_LIB_DIR) -lcunit $(SDL_LDFLAGS)
 
 # Source files, object files, and executable
 SRC_FILES := $(wildcard $(SRC_DIR)/*.c)
@@ -30,7 +49,7 @@ all: $(EXECUTABLE)
 
 # Link object files into the final executable
 $(EXECUTABLE): $(OBJ_FILES) | $(BIN_DIR)
-	$(CC) $(OBJ_FILES) -o $@
+	$(CC) $(OBJ_FILES) $(SDL_LDFLAGS) -o $@
 
 # Compile each .c file into a .o file for the application
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)

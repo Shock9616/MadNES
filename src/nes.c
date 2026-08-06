@@ -1,8 +1,10 @@
 #include "6502.h"
 #include "cartridge.h"
 #include "logger.h"
+#include "ppu.h"
 #include "types.h"
 #include "utils.h"
+#include "video.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -25,6 +27,21 @@ int intToBin(uint8_t n);
 void addAdditionalCycles(Instruction* instr, Processor processor, uint16_t old_PC);
 void delayCycles(int cycles);
 
+// --- Graphics pipeline glue -------------------------------------------------
+//
+// The CPU emulation (6502.c) reads/writes system memory as a flat byte array
+// with no notion of memory-mapped I/O, so the PPU's registers ($2000-$3FFF,
+// mirrored every 8 bytes, plus OAM DMA at $4014) are wired up here instead,
+// around each instruction the main loop executes. This keeps all of that
+// glue in the "graphics" part of the codebase rather than touching the CPU
+// core.
+static bool addrModeTouchesMemory(AddrMode mode);
+static bool isReadMnemonic(const char* name);
+static bool isWriteMnemonic(const char* name);
+static void handlePpuPreRead(PPU* ppu, uint8_t* mem, uint16_t addr);
+static void handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr);
+static void triggerNMI(uint8_t** mem, Processor* processor);
+
 #ifndef TEST
 
 int main(int argc, char** argv) {
@@ -37,13 +54,13 @@ int main(int argc, char** argv) {
     processor.S = 0xFF;
     processor.P = 0x30;
 
-    // Initialize PPU
+    // Initialize PPU (fully set up once we know the cartridge's CHR-ROM and
+    // mirroring mode, right before we run the ROM - see below)
     PPU ppu = {0};
-    // Set fields to non-zero default values
-    ppu.scanline = 261;
-    ppu.w = false;
-    ppu.nmi_occurred = false;
-    ppu.nmi_output = false;
+
+    // Initialize Video output (SDL3 window), also set up right before running
+    Video video = {0};
+    bool video_ready = false;
 
     // Initialize Cartridge
     Cartridge cartridge;
@@ -177,6 +194,24 @@ int main(int argc, char** argv) {
         uint16_t reset_vector = concatenateBytes(memory[0xFFFD], memory[0xFFFC]);
         processor.PC = reset_vector;
 
+        // Bring up the graphics pipeline now that we know the cartridge's
+        // CHR-ROM and nametable mirroring mode
+        MirrorMode mirroring;
+        if (cartridge.flags6 & 0x08) {
+            mirroring = MIRROR_FOUR_SCREEN;
+        } else {
+            mirroring = (cartridge.flags6 & 0x01) ? MIRROR_VERTICAL : MIRROR_HORIZONTAL;
+        }
+        size_t chr_rom_bytes = (size_t)cartridge.chr_rom_size * 8 * 1024;
+        ppuInit(&ppu, cartridge.chr_rom, chr_rom_bytes, mirroring);
+
+        if (videoInit(&video, "MadNES") != 0) {
+            printLog("PPU", "Failed to initialize video output; continuing headless", "WARN");
+            video_ready = false;
+        } else {
+            video_ready = true;
+        }
+
         printf("\n");
         char* prg_start_msg;
         asprintf(&prg_start_msg, "Beginning program execution at $%04x", processor.PC);
@@ -189,13 +224,51 @@ int main(int argc, char** argv) {
         while (!processor.halted) {
             uint16_t old_PC = processor.PC;
 
+            // Guard against parseInstruction reading past the end of the
+            // 64KB memory buffer (it can look up to 2 bytes ahead of PC for
+            // operands). This can't happen with correctly-formed 6502 code,
+            // but the CPU core doesn't yet implement every unofficial/illegal
+            // opcode, so a stray one can desync execution and send PC
+            // wandering off into the interrupt vectors at the very top of
+            // memory; better to stop cleanly here than crash.
+            if (processor.PC >= 0xFFFD) {
+                printLog("CPU", "PC ran off the end of memory (likely due to an unimplemented "
+                                 "or unofficial opcode desyncing execution); halting",
+                         "ERROR");
+                processor.halted = true;
+                break;
+            }
+
             Instruction instr = parseInstruction(memory, processor.PC);
 
             // Logging messages
             printInstrLog(instr, processor);
 
+            // Work out (without touching the CPU core) whether this
+            // instruction's addressing mode targets a specific memory
+            // address, so we can hook PPU-register/OAM-DMA reads and writes
+            bool has_mem_addr = addrModeTouchesMemory(instr.addr_mode);
+            uint16_t mem_addr = 0;
+            if (has_mem_addr) {
+                mem_addr = getAddr(instr, memory, processor);
+            }
+
+            // Reads of PPU registers (e.g. LDA $2002) can have side effects
+            // (clearing VBlank, advancing the VRAM address, etc.), so make
+            // sure `memory[mem_addr]` holds the correct value *before* the
+            // CPU actually reads it
+            if (has_mem_addr && isReadMnemonic(instr.name)) {
+                handlePpuPreRead(&ppu, memory, mem_addr);
+            }
+
             executeInstruction(instr, &memory, &processor);
             processor.PC += instr.length;
+
+            // Writes to PPU registers or OAM DMA are applied *after* the CPU
+            // has stored its value into memory as normal
+            if (has_mem_addr && isWriteMnemonic(instr.name)) {
+                handlePpuPostWrite(&ppu, memory, mem_addr);
+            }
 
             // Add additional processor cycles if the instruction crosses a page
             addAdditionalCycles(&instr, processor, old_PC);
@@ -205,11 +278,31 @@ int main(int argc, char** argv) {
 
                 for (int j = 0; j < 3; j++) {
                     // Step PPU cycle
+                    ppuStep(&ppu);
 
                     // Handle NMI
+                    if (ppu.nmi_pending) {
+                        triggerNMI(&memory, &processor);
+                        ppu.nmi_pending = false;
+                    }
                 }
             }
+
+            if (ppu.frame_ready) {
+                if (video_ready) {
+                    videoPresentFrame(&video, ppu.framebuffer);
+                    if (videoPollQuit(&video)) {
+                        processor.halted = true;
+                    }
+                }
+                ppu.frame_ready = false;
+            }
         }
+
+        if (video_ready) {
+            videoDestroy(&video);
+        }
+        ppuDestroy(&ppu);
     }
 
 PROGRAM_EXIT:
@@ -319,6 +412,125 @@ void addAdditionalCycles(Instruction* instr, Processor processor, uint16_t old_P
         default:
             break;
     }
+}
+
+/**
+ * Determine whether the given addressing mode causes an instruction to
+ * target a specific memory address (as opposed to operating on a register,
+ * an immediate value, or a relative branch offset).
+ *
+ * @param mode - The addressing mode to check
+ *
+ * @returns true if the addressing mode resolves to a memory address
+ */
+static bool addrModeTouchesMemory(AddrMode mode) {
+    switch (mode) {
+        case IMPL:
+        case ACCUM:
+        case IMM:
+        case REL:
+            return false;
+        default:
+            return true;
+    }
+}
+
+/**
+ * Check whether the given 3-letter mnemonic is one of the instructions that
+ * reads a byte from memory (and so could trigger PPU register read side
+ * effects, like clearing VBlank when PPUSTATUS is read).
+ *
+ * @param name - The instruction mnemonic (e.x. "LDA")
+ *
+ * @returns true if the instruction reads from memory
+ */
+static bool isReadMnemonic(const char* name) {
+    static const char* READ_MNEMONICS[] = {"LDA", "LDX", "LDY", "CMP", "CPX", "CPY", "AND",
+                                            "ORA", "EOR", "ADC", "SBC", "BIT", NULL};
+    for (int i = 0; READ_MNEMONICS[i] != NULL; i++) {
+        if (strcmp(name, READ_MNEMONICS[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Check whether the given 3-letter mnemonic is one of the instructions that
+ * writes a byte to memory (and so could trigger PPU register write side
+ * effects, or an OAM DMA transfer).
+ *
+ * @param name - The instruction mnemonic (e.x. "STA")
+ *
+ * @returns true if the instruction writes to memory
+ */
+static bool isWriteMnemonic(const char* name) {
+    static const char* WRITE_MNEMONICS[] = {"STA", "STX", "STY", "ASL", "LSR", "ROL",
+                                             "ROR", "INC", "DEC", NULL};
+    for (int i = 0; WRITE_MNEMONICS[i] != NULL; i++) {
+        if (strcmp(name, WRITE_MNEMONICS[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Before the CPU reads a memory address that's actually mapped to a PPU
+ * register, replace the byte it's about to read with the correct value
+ * (applying any read side effects along the way), since the CPU core has no
+ * concept of memory-mapped I/O.
+ *
+ * @param ppu - The PPU being read from
+ * @param mem - The byte array serving as system memory
+ * @param addr - The memory address the CPU is about to read
+ */
+static void handlePpuPreRead(PPU* ppu, uint8_t* mem, uint16_t addr) {
+    if (addr >= 0x2000 && addr <= 0x3FFF) {
+        mem[addr] = ppuCpuRead(ppu, (addr - 0x2000) % 8);
+    }
+}
+
+/**
+ * After the CPU writes a byte to a memory address that's actually mapped to
+ * a PPU register (or the OAM DMA port at $4014), forward that byte on to the
+ * PPU, since the CPU core has no concept of memory-mapped I/O.
+ *
+ * @param ppu - The PPU being written to
+ * @param mem - The byte array serving as system memory
+ * @param addr - The memory address the CPU just wrote to
+ */
+static void handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr) {
+    if (addr >= 0x2000 && addr <= 0x3FFF) {
+        ppuCpuWrite(ppu, (addr - 0x2000) % 8, mem[addr]);
+    } else if (addr == 0x4014) {
+        // OAM DMA: copy 256 bytes starting at $XX00, where XX is the value
+        // that was just written. This should also stall the CPU for
+        // 513-514 cycles, which we approximate by just adding to the cycle
+        // counter rather than actually pausing CPU execution.
+        uint16_t page = (uint16_t)mem[addr] << 8;
+        ppuOamDma(ppu, &mem[page]);
+        cpu_cycles += 513;
+    }
+}
+
+/**
+ * Push the processor's state onto the stack and jump to the NMI handler, as
+ * a real 6502 does when it receives a non-maskable interrupt. Built entirely
+ * out of the 6502 core's existing public API (stackPush, setFlag) so the CPU
+ * emulation itself doesn't need to know anything about the PPU.
+ *
+ * @param mem - The byte array serving as system memory
+ * @param processor - The struct acting as the system processor
+ */
+static void triggerNMI(uint8_t** mem, Processor* processor) {
+    stackPush((processor->PC >> 8) & 0xFF, mem, processor);
+    stackPush(processor->PC & 0xFF, mem, processor);
+    // Push status with the B flag clear and the unused bit set, matching how
+    // the 6502 behaves for hardware interrupts
+    stackPush((processor->P & ~0x10) | 0x20, mem, processor);
+    setFlag('I', true, processor);
+    processor->PC = concatenateBytes((*mem)[0xFFFB], (*mem)[0xFFFA]);
 }
 
 /**

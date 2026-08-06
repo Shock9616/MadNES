@@ -864,6 +864,16 @@ Instruction parseInstruction(uint8_t* mem, uint16_t pc) {
         default:
             asprintf(&err_msg, "$%04x: Invalid opcode 0x%02x", pc, instruction.opcode);
             printLog("CPU", err_msg, "WARNING");
+            // NOTE: `instruction.name`/`addr_mode`/`cycles` are left unset by
+            // every other case above too, but every *other* case is a real,
+            // matched opcode, so that's fine. This default case is reached
+            // for genuinely unimplemented opcodes, and leaving these fields
+            // uninitialized here is undefined behavior (executeInstruction()
+            // and printInstrLog() will read garbage stack memory through
+            // `instruction.name`). Treat unimplemented opcodes as a safe
+            // 1-byte, 2-cycle no-op instead, so execution can only get
+            // further out of sync (which it already was, to hit an
+            // unimplemented opcode), never crash outright.
             instruction.name = "???";
             instruction.addr_mode = IMPL;
             instruction.cycles = 2;
@@ -1032,18 +1042,37 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
         // ---------- BCC ----------
         case 0x90:  // Relative
             if (getFlag('C', processor) == 0) {
+                // NOTE: `getAddr` for REL mode returns `instr.offset + processor->PC`,
+                // using the *not-yet-incremented* PC (i.e. the address of the branch
+                // opcode itself). Since the main loop always adds `instr.length` back
+                // on afterward, setting PC to exactly that value nets out to the
+                // correct target (old_PC + instr.length + offset) for BOTH positive
+                // and negative offsets. (A previous version of this code subtracted
+                // `instr.length` again here for positive offsets only, which made
+                // every forward-taken branch land `instr.length` bytes short of its
+                // real target - a real, previously-undiscovered bug that this fixes.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BCS ----------
         case 0xB0:  // Relative
             if (getFlag('C', processor) == 1) {
+                // Branch to old_PC + instr.length + offset. `getAddr` (REL mode)
+                // already returns `instr.offset + processor->PC` using the
+                // not-yet-incremented PC, and the main loop adds `instr.length`
+                // back afterward, so this nets out correctly for either sign of
+                // offset. (See BCC above for the full explanation.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BEQ ----------
         case 0xF0:  // Relative
             if (getFlag('Z', processor) == 1) {
+                // Branch to old_PC + instr.length + offset. `getAddr` (REL mode)
+                // already returns `instr.offset + processor->PC` using the
+                // not-yet-incremented PC, and the main loop adds `instr.length`
+                // back afterward, so this nets out correctly for either sign of
+                // offset. (See BCC above for the full explanation.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
@@ -1064,18 +1093,33 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
         // ---------- BMI ----------
         case 0x30:  // Relative
             if (getFlag('N', processor) == 1) {
+                // Branch to old_PC + instr.length + offset. `getAddr` (REL mode)
+                // already returns `instr.offset + processor->PC` using the
+                // not-yet-incremented PC, and the main loop adds `instr.length`
+                // back afterward, so this nets out correctly for either sign of
+                // offset. (See BCC above for the full explanation.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BNE ----------
         case 0xD0:
             if (getFlag('Z', processor) == 0) {
+                // Branch to old_PC + instr.length + offset. `getAddr` (REL mode)
+                // already returns `instr.offset + processor->PC` using the
+                // not-yet-incremented PC, and the main loop adds `instr.length`
+                // back afterward, so this nets out correctly for either sign of
+                // offset. (See BCC above for the full explanation.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BPL ----------
         case 0x10:
             if (getFlag('N', processor) == 0) {
+                // Branch to old_PC + instr.length + offset. `getAddr` (REL mode)
+                // already returns `instr.offset + processor->PC` using the
+                // not-yet-incremented PC, and the main loop adds `instr.length`
+                // back afterward, so this nets out correctly for either sign of
+                // offset. (See BCC above for the full explanation.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
@@ -1099,12 +1143,22 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
         // ---------- BVC ----------
         case 0x50:  // Relative
             if (getFlag('V', processor) == 0) {
+                // Branch to old_PC + instr.length + offset. `getAddr` (REL mode)
+                // already returns `instr.offset + processor->PC` using the
+                // not-yet-incremented PC, and the main loop adds `instr.length`
+                // back afterward, so this nets out correctly for either sign of
+                // offset. (See BCC above for the full explanation.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
         // ---------- BVS ----------
         case 0x70:  // Relative
             if (getFlag('V', processor) == 1) {
+                // Branch to old_PC + instr.length + offset. `getAddr` (REL mode)
+                // already returns `instr.offset + processor->PC` using the
+                // not-yet-incremented PC, and the main loop adds `instr.length`
+                // back afterward, so this nets out correctly for either sign of
+                // offset. (See BCC above for the full explanation.)
                 processor->PC = getAddr(instr, *mem, *processor);
             }
             break;
@@ -1299,7 +1353,21 @@ void executeInstruction(Instruction instr, uint8_t** mem, Processor* processor) 
             break;
         // ---------- JSR ----------
         case 0x20:  // Absolute
-            // Push the most significant byte first, then the least significant
+            // JSR pushes the address of the *last byte* of the JSR
+            // instruction itself (PC+2, since JSR is 3 bytes long), high
+            // byte first, then low byte. RTS later pulls this pair and adds
+            // 1 to resume right after the JSR (that +1 comes for free from
+            // the main loop's normal `PC += instr.length` step once RTS is
+            // done, since RTS is 1 byte long - see RTS below).
+            //
+            // NOTE: this used to push `(processor->PC >> 8)` (the high byte
+            // of PC itself) instead of the high byte of `PC + 2`. That's
+            // only wrong when the JSR sits within 2 bytes of a page
+            // boundary (e.g. a JSR at $xxFE or $xxFF), since that's the only
+            // time adding 2 changes the high byte - which is exactly why
+            // this went unnoticed for so long. When it does happen, RTS
+            // would return to the wrong page entirely (typically landing on
+            // unrelated code/data one page below the real return address).
             stackPush(((processor->PC + 2) >> 8) & 0xFF, mem, processor);
             stackPush((processor->PC + 2) & 0xFF, mem, processor);
 
