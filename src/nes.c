@@ -236,8 +236,9 @@ int main(int argc, char** argv) {
             // wandering off into the interrupt vectors at the very top of
             // memory; better to stop cleanly here than crash.
             if (processor.PC >= 0xFFFD) {
-                printLog("CPU", "PC ran off the end of memory (likely due to an unimplemented "
-                                 "or unofficial opcode desyncing execution); halting",
+                printLog("CPU",
+                         "PC ran off the end of memory (likely due to an unimplemented "
+                         "or unofficial opcode desyncing execution); halting",
                          "ERROR");
                 processor.halted = true;
                 break;
@@ -452,7 +453,7 @@ static bool addrModeTouchesMemory(AddrMode mode) {
  */
 static bool isReadMnemonic(const char* name) {
     static const char* READ_MNEMONICS[] = {"LDA", "LDX", "LDY", "CMP", "CPX", "CPY", "AND",
-                                            "ORA", "EOR", "ADC", "SBC", "BIT", NULL};
+                                           "ORA", "EOR", "ADC", "SBC", "BIT", NULL};
     for (int i = 0; READ_MNEMONICS[i] != NULL; i++) {
         if (strcmp(name, READ_MNEMONICS[i]) == 0) {
             return true;
@@ -471,8 +472,8 @@ static bool isReadMnemonic(const char* name) {
  * @returns true if the instruction writes to memory
  */
 static bool isWriteMnemonic(const char* name) {
-    static const char* WRITE_MNEMONICS[] = {"STA", "STX", "STY", "ASL", "LSR", "ROL",
-                                             "ROR", "INC", "DEC", NULL};
+    static const char* WRITE_MNEMONICS[] = {"STA", "STX", "STY", "ASL", "LSR",
+                                            "ROL", "ROR", "INC", "DEC", NULL};
     for (int i = 0; WRITE_MNEMONICS[i] != NULL; i++) {
         if (strcmp(name, WRITE_MNEMONICS[i]) == 0) {
             return true;
