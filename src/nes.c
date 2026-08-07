@@ -45,7 +45,8 @@ static void triggerNMI(uint8_t** mem, Processor* processor);
 #ifndef TEST
 
 int main(int argc, char** argv) {
-    bool opt_disassemble = false, opt_run = false, opt_cart = false, opt_emu = false;
+    bool opt_disassemble = false, opt_run = false, opt_cart = false, opt_emu = false,
+         opt_instr = false;
 
     // Initialize CPU
     Processor processor = {0};
@@ -72,7 +73,7 @@ int main(int argc, char** argv) {
     char* rom_file = NULL;
 
     int arg;
-    while ((arg = getopt(argc, argv, "d:r:c:e:")) != -1) {
+    while ((arg = getopt(argc, argv, "d:r:c:e:i")) != -1) {
         switch (arg) {
             case 'd':
                 opt_disassemble = true;
@@ -89,6 +90,9 @@ int main(int argc, char** argv) {
             case 'e':
                 opt_emu = true;
                 rom_file = optarg;
+                break;
+            case 'i':
+                opt_instr = true;
                 break;
             default:
                 fprintf(stderr, "ERROR: Invalid argument: %c\n", optopt);
@@ -241,8 +245,10 @@ int main(int argc, char** argv) {
 
             Instruction instr = parseInstruction(memory, processor.PC);
 
-            // Logging messages
-            printInstrLog(instr, processor);
+            if (opt_instr) {
+                // Logging messages
+                printInstrLog(instr, processor);
+            }
 
             // Work out (without touching the CPU core) whether this
             // instruction's addressing mode targets a specific memory
