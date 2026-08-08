@@ -40,6 +40,14 @@ int videoInit(Video* video, const char* title) {
     SDL_SetRenderLogicalPresentation(video->renderer, PPU_FRAME_WIDTH, PPU_FRAME_HEIGHT,
                                       SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
+    // Optional: sync presentation to the display's own refresh rate for
+    // smoother/tear-free output. This is a nice-to-have, not the source of
+    // truth for game speed - the frame pacing in nes.c's main loop (based on
+    // wall-clock time, targeting NTSC's ~60.0988Hz) is what keeps the
+    // emulator running at real NES speed regardless of the host display's
+    // actual refresh rate. Not fatal if unsupported.
+    SDL_SetRenderVSync(video->renderer, 1);
+
     video->texture = SDL_CreateTexture(video->renderer, SDL_PIXELFORMAT_RGBA32,
                                         SDL_TEXTUREACCESS_STREAMING, PPU_FRAME_WIDTH,
                                         PPU_FRAME_HEIGHT);

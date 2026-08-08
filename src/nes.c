@@ -224,6 +224,19 @@ int main(int argc, char** argv) {
 
         processor.halted = false;
 
+        // NTSC NES frames arrive at ~60.0988 Hz (~16.639 ms/frame). Track
+        // wall-clock time so the emulator can pace itself to real hardware
+        // speed at the *frame* boundary - running a full frame's CPU/PPU
+        // work as fast as the host allows, then sleeping once for whatever
+        // time is left over - rather than trying to pace every single
+        // instruction (which doesn't work: OS sleep calls have far coarser
+        // granularity than a single instruction's ~1-4 microsecond budget,
+        // so the per-call overhead dominates and the whole emulator grinds
+        // to a crawl).
+        const double NTSC_FRAME_SECONDS = 1.0 / 60.0988;
+        struct timespec frame_start;
+        clock_gettime(CLOCK_MONOTONIC, &frame_start);
+
         // Main loop
         while (!processor.halted) {
             uint16_t old_PC = processor.PC;
@@ -321,6 +334,28 @@ int main(int argc, char** argv) {
                     }
                 }
                 ppu.frame_ready = false;
+
+                // Pace to real NTSC NES speed: if this frame's CPU/PPU work
+                // finished faster than a real NES would have taken (which,
+                // without per-instruction overhead in the way, it easily
+                // does), sleep off the difference. This is the only sleep
+                // call in the whole main loop - once per frame, not once per
+                // instruction - so it stays cheap and precise, and still
+                // leaves plenty of room to poll input once per frame (the
+                // same granularity real NES controller reads happen at)
+                // without adding any extra blocking of its own.
+                struct timespec frame_end;
+                clock_gettime(CLOCK_MONOTONIC, &frame_end);
+                double elapsed = (frame_end.tv_sec - frame_start.tv_sec) +
+                                  (frame_end.tv_nsec - frame_start.tv_nsec) / 1e9;
+                double remaining = NTSC_FRAME_SECONDS - elapsed;
+                if (remaining > 0) {
+                    struct timespec sleep_time;
+                    sleep_time.tv_sec = (time_t)remaining;
+                    sleep_time.tv_nsec = (long)((remaining - (double)sleep_time.tv_sec) * 1e9);
+                    nanosleep(&sleep_time, NULL);
+                }
+                clock_gettime(CLOCK_MONOTONIC, &frame_start);
             }
         }
 
