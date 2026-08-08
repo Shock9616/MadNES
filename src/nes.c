@@ -39,7 +39,7 @@ static bool addrModeTouchesMemory(AddrMode mode);
 static bool isReadMnemonic(const char* name);
 static bool isWriteMnemonic(const char* name);
 static void handlePpuPreRead(PPU* ppu, uint8_t* mem, uint16_t addr);
-static void handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr);
+static int handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr, uint64_t current_cycle);
 static void triggerNMI(uint8_t** mem, Processor* processor);
 
 #ifndef TEST
@@ -236,9 +236,8 @@ int main(int argc, char** argv) {
             // wandering off into the interrupt vectors at the very top of
             // memory; better to stop cleanly here than crash.
             if (processor.PC >= 0xFFFD) {
-                printLog("CPU",
-                         "PC ran off the end of memory (likely due to an unimplemented "
-                         "or unofficial opcode desyncing execution); halting",
+                printLog("CPU", "PC ran off the end of memory (likely due to an unimplemented "
+                                 "or unofficial opcode desyncing execution); halting",
                          "ERROR");
                 processor.halted = true;
                 break;
@@ -273,8 +272,9 @@ int main(int argc, char** argv) {
 
             // Writes to PPU registers or OAM DMA are applied *after* the CPU
             // has stored its value into memory as normal
+            int dma_stall_cycles = 0;
             if (has_mem_addr && isWriteMnemonic(instr.name)) {
-                handlePpuPostWrite(&ppu, memory, mem_addr);
+                dma_stall_cycles = handlePpuPostWrite(&ppu, memory, mem_addr, cpu_cycles);
             }
 
             // Add additional processor cycles if the instruction crosses a page
@@ -288,6 +288,24 @@ int main(int argc, char** argv) {
                     ppuStep(&ppu);
 
                     // Handle NMI
+                    if (ppu.nmi_pending) {
+                        triggerNMI(&memory, &processor);
+                        ppu.nmi_pending = false;
+                    }
+                }
+            }
+
+            // Actually stall for OAM DMA's ~513-514 cycles (rather than just
+            // bumping a counter), stepping the PPU/checking for NMI exactly
+            // as the loop above does, so the CPU and PPU stay in lockstep
+            // through the stall the same way they do through every other
+            // instruction.
+            for (int i = 0; i < dma_stall_cycles; i++) {
+                cpu_cycles++;
+
+                for (int j = 0; j < 3; j++) {
+                    ppuStep(&ppu);
+
                     if (ppu.nmi_pending) {
                         triggerNMI(&memory, &processor);
                         ppu.nmi_pending = false;
@@ -453,7 +471,7 @@ static bool addrModeTouchesMemory(AddrMode mode) {
  */
 static bool isReadMnemonic(const char* name) {
     static const char* READ_MNEMONICS[] = {"LDA", "LDX", "LDY", "CMP", "CPX", "CPY", "AND",
-                                           "ORA", "EOR", "ADC", "SBC", "BIT", NULL};
+                                            "ORA", "EOR", "ADC", "SBC", "BIT", NULL};
     for (int i = 0; READ_MNEMONICS[i] != NULL; i++) {
         if (strcmp(name, READ_MNEMONICS[i]) == 0) {
             return true;
@@ -472,8 +490,8 @@ static bool isReadMnemonic(const char* name) {
  * @returns true if the instruction writes to memory
  */
 static bool isWriteMnemonic(const char* name) {
-    static const char* WRITE_MNEMONICS[] = {"STA", "STX", "STY", "ASL", "LSR",
-                                            "ROL", "ROR", "INC", "DEC", NULL};
+    static const char* WRITE_MNEMONICS[] = {"STA", "STX", "STY", "ASL", "LSR", "ROL",
+                                             "ROR", "INC", "DEC", NULL};
     for (int i = 0; WRITE_MNEMONICS[i] != NULL; i++) {
         if (strcmp(name, WRITE_MNEMONICS[i]) == 0) {
             return true;
@@ -506,19 +524,36 @@ static void handlePpuPreRead(PPU* ppu, uint8_t* mem, uint16_t addr) {
  * @param ppu - The PPU being written to
  * @param mem - The byte array serving as system memory
  * @param addr - The memory address the CPU just wrote to
+ * @param current_cycle - The total CPU cycle count so far, used only to
+ *                         determine OAM DMA's 513-vs-514-cycle stall length
+ *
+ * @returns The number of *additional* CPU cycles the caller should stall
+ *          for (and step the PPU/check for NMI through) beyond the
+ *          instruction's own cycle count - nonzero only for OAM DMA ($4014)
  */
-static void handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr) {
+static int handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr, uint64_t current_cycle) {
     if (addr >= 0x2000 && addr <= 0x3FFF) {
         ppuCpuWrite(ppu, (addr - 0x2000) % 8, mem[addr]);
     } else if (addr == 0x4014) {
         // OAM DMA: copy 256 bytes starting at $XX00, where XX is the value
-        // that was just written. This should also stall the CPU for
-        // 513-514 cycles, which we approximate by just adding to the cycle
-        // counter rather than actually pausing CPU execution.
+        // that was just written. On real hardware this also stalls the CPU
+        // for 513 cycles (514 if it starts on an odd CPU cycle) while the
+        // PPU keeps running - which matters a lot for games like Super
+        // Mario Bros that use precise CPU-cycle counting after NMI to know
+        // exactly which scanline they're on (for its status-bar split
+        // scroll). Previously this only bumped a cycle counter without
+        // actually stepping the PPU/stalling the CPU to match, which let
+        // the two drift out of sync by ~513 PPU cycles every single frame
+        // (SMB does OAM DMA once per frame) - enough to occasionally shift
+        // that scanline-timed write to the wrong side of the PPU's
+        // per-scanline scroll latch point, which is what caused the
+        // background to intermittently flicker back to the wrong scroll
+        // position.
         uint16_t page = (uint16_t)mem[addr] << 8;
         ppuOamDma(ppu, &mem[page]);
-        cpu_cycles += 513;
+        return (current_cycle % 2 == 0) ? 513 : 514;
     }
+    return 0;
 }
 
 /**

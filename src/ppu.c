@@ -4,12 +4,14 @@
  * This is a "frame at a time" renderer rather than a cycle-accurate one: the
  * PPU still steps its scanline/dot counters one PPU-clock at a time (matching
  * real hardware timing closely enough to fire VBlank/NMI at the right
- * moment), but the actual pixel data for a frame is generated in one shot,
- * from whatever the nametables/OAM/palette/scroll registers look like the
- * instant VBlank begins. This means mid-frame scroll/palette tricks (raster
- * effects) won't be reproduced perfectly, but ordinary background + sprite
- * rendering works correctly, which covers the vast majority of simple
- * homebrew ROMs and menu/title screens.
+ * moment, and to latch scroll changes at the same per-scanline granularity
+ * real hardware does - see g_scanline_base_scroll_x below, which is what
+ * makes mid-frame horizontal "split scroll" tricks like Super Mario Bros'
+ * fixed status bar render correctly), but the actual pixel data for a frame
+ * is generated in one shot at the end of VBlank rather than dot-by-dot. This
+ * means other mid-frame raster effects (e.g. palette swaps timed to a
+ * specific scanline) won't be reproduced perfectly, but background + sprite
+ * rendering, including horizontal split-scroll, works correctly.
  */
 #include "ppu.h"
 
@@ -42,6 +44,59 @@ static void setPixel(PPU* ppu, int x, int y, uint8_t nes_color_idx);
 static void ppuRenderFrame(PPU* ppu);
 static void renderBackground(PPU* ppu, uint8_t bg_opaque[PPU_FRAME_HEIGHT][PPU_FRAME_WIDTH]);
 static void renderSprites(PPU* ppu, uint8_t bg_opaque[PPU_FRAME_HEIGHT][PPU_FRAME_WIDTH]);
+static int computeBaseScrollX(const PPU* ppu);
+static int computeBaseScrollY(const PPU* ppu);
+
+// Per-scanline horizontal scroll, latched progressively as the frame is
+// stepped through (see the dot-257 handling in ppuStep below), and the
+// once-per-frame vertical scroll, latched during the pre-render line. Many
+// games - including Super Mario Bros, for its status bar - change the
+// horizontal scroll position *mid-frame* (a "split scroll": one scroll value
+// for the top few rows, a different one for the rest of the screen). Since
+// this renderer draws a whole frame at once rather than dot-by-dot, it can't
+// use a single scroll value for the entire frame the way the original
+// implementation did - it needs to know what the scroll position actually
+// was for *each individual scanline* by the time that scanline "would have"
+// been drawn, which is what this table captures.
+static int g_scanline_base_scroll_x[PPU_FRAME_HEIGHT];
+static int g_frame_base_scroll_y = 0;
+
+// The earliest scanline (0-239) at which an opaque sprite-0 pixel overlapped
+// an opaque background pixel in the frame currently being stepped through,
+// or -1 if no hit has been found (yet, or at all) this frame. Real hardware
+// sets PPUSTATUS's sprite-0-hit bit the instant its rendering beam actually
+// reaches that pixel, and many games - including Super Mario Bros, for its
+// status bar split - busy-wait on that exact transition to know when it's
+// safe to change the scroll position without it affecting rows above the
+// split. Since this renderer draws sprites for the whole frame in one batch
+// rather than dot-by-dot, it can't discover the hit at the "right" real
+// time - but it can figure out *which scanline* it would have happened on
+// during that batch pass, record it here, and have ppuStep actually set the
+// status bit once real time (i.e. ppu->scanline) catches up to it, which is
+// what makes that busy-wait loop see the correct timing.
+static int g_sprite0_hit_scanline = -1;
+
+/**
+ * Compute the horizontal pixel scroll offset (0-511, spanning both
+ * nametables) implied by the PPU's current `t`/`x` registers.
+ */
+static int computeBaseScrollX(const PPU* ppu) {
+    int fine_x = ppu->x & 0x07;
+    int coarse_x = ppu->t & 0x1F;
+    int nt_x = (ppu->t >> 10) & 0x01;
+    return coarse_x * 8 + fine_x + (nt_x ? 256 : 0);
+}
+
+/**
+ * Compute the vertical pixel scroll offset (0-479, spanning both vertically-
+ * adjacent nametables) implied by the PPU's current `t` register.
+ */
+static int computeBaseScrollY(const PPU* ppu) {
+    int fine_y = (ppu->t >> 12) & 0x07;
+    int coarse_y = (ppu->t >> 5) & 0x1F;
+    int nt_y = (ppu->t >> 11) & 0x01;
+    return coarse_y * 8 + fine_y + (nt_y ? 240 : 0);
+}
 
 /**
  * Allocate the PPU's framebuffer and put it into its post-reset power-up
@@ -97,12 +152,11 @@ void ppuStep(PPU* ppu) {
     }
 
     if (ppu->scanline == 241 && ppu->cycle == 1) {
-        // Start of VBlank: render the frame we just finished "drawing" and
-        // let the CPU know it can safely poke at PPU memory.
+        // Start of VBlank: let the CPU know it can safely poke at PPU
+        // memory (this is when games stream in new nametable data via
+        // $2006/$2007 and set next frame's scroll via $2005/$2006).
         ppu->status |= 0x80;
         ppu->nmi_occurred = true;
-        ppuRenderFrame(ppu);
-        ppu->frame_ready = true;
 
         if (ppu->nmi_output) {
             ppu->nmi_pending = true;
@@ -113,6 +167,47 @@ void ppuStep(PPU* ppu) {
         ppu->status &= ~0x40;
         ppu->status &= ~0x20;
         ppu->nmi_occurred = false;
+    } else if (ppu->scanline == 0 && ppu->cycle == 0) {
+        // Start of the next visible frame, i.e. the exact instant VBlank
+        // (and the CPU's window to touch PPU memory) has fully ended.
+        // Render now, using the per-scanline horizontal scroll values and
+        // the per-frame vertical scroll value latched below as the frame
+        // was stepped through.
+        ppuRenderFrame(ppu);
+        ppu->frame_ready = true;
+    }
+
+    // Apply the sprite-0-hit status bit at the actual scanline it was found
+    // to occur at (recorded by the sprite render pass - see
+    // g_sprite0_hit_scanline above), rather than all at once when the frame
+    // was rendered. Once set it stays set (real hardware doesn't clear it
+    // again until the next pre-render line), so it's safe to just check this
+    // unconditionally through the rest of the visible frame.
+    if (g_sprite0_hit_scanline != -1 && ppu->scanline >= 0 && ppu->scanline <= 239 &&
+        ppu->scanline >= g_sprite0_hit_scanline) {
+        ppu->status |= 0x40;
+    }
+
+    // Real hardware copies the horizontal scroll bits from `t` into the
+    // *actively rendering* `v` at dot 257 of every scanline (both visible
+    // ones and the pre-render line), which is what makes each scanline use
+    // whatever horizontal scroll the game most recently set - including
+    // mid-frame "split scroll" changes, like Super Mario Bros switches to
+    // partway down the screen to keep its status bar fixed in place while
+    // the game area scrolls underneath it. Latch that here, indexed by the
+    // scanline it will actually be used to draw (the *next* one).
+    if (ppu->cycle == 257 && (ppu->scanline <= 239 || ppu->scanline == 261)) {
+        int next_scanline = (ppu->scanline == 261) ? 0 : ppu->scanline + 1;
+        if (next_scanline < PPU_FRAME_HEIGHT) {
+            g_scanline_base_scroll_x[next_scanline] = computeBaseScrollX(ppu);
+        }
+    }
+
+    // Real hardware copies the vertical scroll bits from `t` into `v` during
+    // dots 280-304 of the pre-render line only, once per frame (vertical
+    // split-scroll mid-frame is vanishingly rare and not needed here).
+    if (ppu->scanline == 261 && ppu->cycle == 280) {
+        g_frame_base_scroll_y = computeBaseScrollY(ppu);
     }
 }
 
@@ -324,28 +419,26 @@ static void setPixel(PPU* ppu, int x, int y, uint8_t nes_color_idx) {
 }
 
 /**
- * Render the background (nametable) layer for the whole frame, using the
- * scroll position currently latched into `v`/`x`. Also records, per pixel,
- * whether the background pixel drawn was opaque (non-zero color index),
- * which the sprite pass needs for priority and sprite-0-hit handling.
+ * Render the background (nametable) layer for the whole frame. Uses the
+ * per-scanline horizontal scroll values and per-frame vertical scroll value
+ * latched in ppuStep (see g_scanline_base_scroll_x/g_frame_base_scroll_y
+ * above) rather than a single scroll snapshot for the whole frame, so that
+ * mid-frame "split scroll" tricks (e.g. Super Mario Bros keeping its status
+ * bar fixed while the game area scrolls beneath it) render correctly. Also
+ * records, per pixel, whether the background pixel drawn was opaque
+ * (non-zero color index), which the sprite pass needs for priority and
+ * sprite-0-hit handling.
  */
 static void renderBackground(PPU* ppu, uint8_t bg_opaque[PPU_FRAME_HEIGHT][PPU_FRAME_WIDTH]) {
     bool show_bg = (ppu->mask & 0x08) != 0;
     bool show_left_bg = (ppu->mask & 0x02) != 0;
 
-    uint16_t v = ppu->v;
-    int fine_x = ppu->x & 0x07;
-    int fine_y = (v >> 12) & 0x07;
-    int coarse_x = v & 0x1F;
-    int coarse_y = (v >> 5) & 0x1F;
-    int nt_select = (v >> 10) & 0x03;
-
-    int base_scroll_x = coarse_x * 8 + fine_x + ((nt_select & 1) ? 256 : 0);
-    int base_scroll_y = coarse_y * 8 + fine_y + ((nt_select & 2) ? 240 : 0);
-
+    int base_scroll_y = g_frame_base_scroll_y;
     uint16_t pattern_base = (ppu->ctrl & 0x10) ? 0x1000 : 0x0000;
 
     for (int py = 0; py < PPU_FRAME_HEIGHT; py++) {
+        int base_scroll_x = g_scanline_base_scroll_x[py];
+
         for (int px = 0; px < PPU_FRAME_WIDTH; px++) {
             uint8_t pixel_val = 0;
 
@@ -434,6 +527,7 @@ static void renderSprites(PPU* ppu, uint8_t bg_opaque[PPU_FRAME_HEIGHT][PPU_FRAM
     }
 
     bool sprite0_hit = false;
+    int sprite0_hit_scanline = -1;
 
     // Pass 2: draw back-to-front (sprite 63 first, sprite 0 last) so lower
     // OAM indices correctly end up on top of higher ones.
@@ -496,6 +590,9 @@ static void renderSprites(PPU* ppu, uint8_t bg_opaque[PPU_FRAME_HEIGHT][PPU_FRAM
 
                 if (i == 0 && bg_opaque[py][px] && px != 255) {
                     sprite0_hit = true;
+                    if (sprite0_hit_scanline == -1) {
+                        sprite0_hit_scanline = py;
+                    }
                 }
 
                 if (behind_bg && bg_opaque[py][px]) {
@@ -508,9 +605,10 @@ static void renderSprites(PPU* ppu, uint8_t bg_opaque[PPU_FRAME_HEIGHT][PPU_FRAM
         }
     }
 
-    if (sprite0_hit) {
-        ppu->status |= 0x40;
-    }
+    // Always update the recorded hit scanline for this frame - including
+    // resetting it to "no hit" (-1) when there wasn't one, so a hit from a
+    // previous frame doesn't linger and get misapplied to this one.
+    g_sprite0_hit_scanline = sprite0_hit ? sprite0_hit_scanline : -1;
 }
 
 /**
