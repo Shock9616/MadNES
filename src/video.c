@@ -72,20 +72,53 @@ void videoPresentFrame(Video* video, const uint8_t* framebuffer) {
 }
 
 /**
- * Pump the SDL event queue and report whether the user has asked to close
- * the window (or otherwise quit).
+ * Pump the SDL event queue (checking for quit requests) and read the
+ * current keyboard state into an NES-format controller button mask.
  */
-bool videoPollQuit(Video* video) {
+bool videoPollInput(Video* video, uint8_t* out_buttons) {
+    (void)video;  // Events/keyboard state are process-global in SDL, not per-window
+
+    bool should_quit = false;
+
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) {
-            return true;
+            should_quit = true;
         }
         if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
-            return true;
+            should_quit = true;
         }
     }
-    return false;
+
+    const bool* keys = SDL_GetKeyboardState(NULL);
+    uint8_t buttons = 0;
+    if (keys[SDL_SCANCODE_J]) {
+        buttons |= NES_BUTTON_A;
+    }
+    if (keys[SDL_SCANCODE_K]) {
+        buttons |= NES_BUTTON_B;
+    }
+    if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) {
+        buttons |= NES_BUTTON_SELECT;
+    }
+    if (keys[SDL_SCANCODE_RETURN]) {
+        buttons |= NES_BUTTON_START;
+    }
+    if (keys[SDL_SCANCODE_W]) {
+        buttons |= NES_BUTTON_UP;
+    }
+    if (keys[SDL_SCANCODE_S]) {
+        buttons |= NES_BUTTON_DOWN;
+    }
+    if (keys[SDL_SCANCODE_A]) {
+        buttons |= NES_BUTTON_LEFT;
+    }
+    if (keys[SDL_SCANCODE_D]) {
+        buttons |= NES_BUTTON_RIGHT;
+    }
+
+    *out_buttons = buttons;
+    return should_quit;
 }
 
 /**

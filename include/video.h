@@ -6,6 +6,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "controller.h"
+
 // The output window is the PPU's 256x240 picture scaled up by this factor,
 // since a 1:1 window is tiny on modern displays.
 #define VIDEO_SCALE (3)
@@ -36,14 +38,26 @@ int videoInit(Video* video, const char* title);
 void videoPresentFrame(Video* video, const uint8_t* framebuffer);
 
 /**
- * Pump the SDL event queue and report whether the user has asked to close
- * the window (or otherwise quit).
+ * Pump the SDL event queue (checking for quit requests) and read the
+ * current keyboard state into an NES-format controller button mask. Doing
+ * both together in one call keeps this the single place that pumps SDL's
+ * event queue each frame, since SDL_GetKeyboardState needs that to have
+ * just happened to return fresh results.
+ *
+ * Key mapping:
+ *   W/A/S/D    - D-pad Up/Left/Down/Right
+ *   J          - A
+ *   K          - B
+ *   Return     - Start
+ *   Left/Right Shift - Select
+ *   Escape     - Quit
  *
  * @param video - The video context to poll events for
+ * @param out_buttons - Set to the current NES button bitmask (see controller.h)
  *
  * @returns true if the emulator should stop running
  */
-bool videoPollQuit(Video* video);
+bool videoPollInput(Video* video, uint8_t* out_buttons);
 
 /**
  * Tear down the window, renderer, and texture created by videoInit.
@@ -53,3 +67,4 @@ bool videoPollQuit(Video* video);
 void videoDestroy(Video* video);
 
 #endif
+

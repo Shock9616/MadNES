@@ -1,5 +1,6 @@
 #include "6502.h"
 #include "cartridge.h"
+#include "controller.h"
 #include "logger.h"
 #include "ppu.h"
 #include "types.h"
@@ -42,6 +43,14 @@ static void handlePpuPreRead(PPU* ppu, uint8_t* mem, uint16_t addr);
 static int handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr, uint64_t current_cycle);
 static void triggerNMI(uint8_t** mem, Processor* processor);
 
+// --- Controller glue ---------------------------------------------------
+//
+// Same story as the PPU above: the CPU core has no concept of memory-mapped
+// I/O, so reads/writes touching the controller ports ($4016 for controller
+// 1, $4017 for controller 2) are wired up here too.
+static void handleControllerPreRead(Controller* p1, Controller* p2, uint8_t* mem, uint16_t addr);
+static void handleControllerPostWrite(Controller* p1, Controller* p2, uint8_t* mem, uint16_t addr);
+
 #ifndef TEST
 
 int main(int argc, char** argv) {
@@ -62,6 +71,14 @@ int main(int argc, char** argv) {
     // Initialize Video output (SDL3 window), also set up right before running
     Video video = {0};
     bool video_ready = false;
+
+    // Initialize controllers (player 1 is the only one actually driven by
+    // real input right now; player 2 just stays idle/unpressed, which is
+    // exactly how a real, disconnected second controller behaves)
+    Controller controller1;
+    Controller controller2;
+    controllerInit(&controller1);
+    controllerInit(&controller2);
 
     // Initialize Cartridge
     Cartridge cartridge;
@@ -278,6 +295,7 @@ int main(int argc, char** argv) {
             // CPU actually reads it
             if (has_mem_addr && isReadMnemonic(instr.name)) {
                 handlePpuPreRead(&ppu, memory, mem_addr);
+                handleControllerPreRead(&controller1, &controller2, memory, mem_addr);
             }
 
             executeInstruction(instr, &memory, &processor);
@@ -288,6 +306,7 @@ int main(int argc, char** argv) {
             int dma_stall_cycles = 0;
             if (has_mem_addr && isWriteMnemonic(instr.name)) {
                 dma_stall_cycles = handlePpuPostWrite(&ppu, memory, mem_addr, cpu_cycles);
+                handleControllerPostWrite(&controller1, &controller2, memory, mem_addr);
             }
 
             // Add additional processor cycles if the instruction crosses a page
@@ -329,9 +348,16 @@ int main(int argc, char** argv) {
             if (ppu.frame_ready) {
                 if (video_ready) {
                     videoPresentFrame(&video, ppu.framebuffer);
-                    if (videoPollQuit(&video)) {
+
+                    // Once per frame - the same granularity real NES
+                    // controllers are actually sampled at - pump SDL's event
+                    // queue and read the current keyboard state into
+                    // controller 1's live button state.
+                    uint8_t p1_buttons = 0;
+                    if (videoPollInput(&video, &p1_buttons)) {
                         processor.halted = true;
                     }
+                    controllerSetButtons(&controller1, p1_buttons);
                 }
                 ppu.frame_ready = false;
 
@@ -589,6 +615,46 @@ static int handlePpuPostWrite(PPU* ppu, uint8_t* mem, uint16_t addr, uint64_t cu
         return (current_cycle % 2 == 0) ? 513 : 514;
     }
     return 0;
+}
+
+/**
+ * Before the CPU reads a memory address that's actually a controller port,
+ * replace the byte it's about to read with the next bit of that
+ * controller's button state, since the CPU core has no concept of
+ * memory-mapped I/O.
+ *
+ * @param p1 - Controller 1, read from $4016
+ * @param p2 - Controller 2, read from $4017
+ * @param mem - The byte array serving as system memory
+ * @param addr - The memory address the CPU is about to read
+ */
+static void handleControllerPreRead(Controller* p1, Controller* p2, uint8_t* mem, uint16_t addr) {
+    if (addr == 0x4016) {
+        mem[addr] = controllerRead(p1);
+    } else if (addr == 0x4017) {
+        mem[addr] = controllerRead(p2);
+    }
+}
+
+/**
+ * After the CPU writes a byte to $4016, forward it on to both controllers'
+ * strobe lines (which are wired together on real hardware), since the CPU
+ * core has no concept of memory-mapped I/O.
+ *
+ * @param p1 - Controller 1
+ * @param p2 - Controller 2
+ * @param mem - The byte array serving as system memory
+ * @param addr - The memory address the CPU just wrote to
+ */
+static void handleControllerPostWrite(Controller* p1, Controller* p2, uint8_t* mem,
+                                       uint16_t addr) {
+    if (addr == 0x4016) {
+        controllerWrite(p1, mem[addr]);
+        controllerWrite(p2, mem[addr]);
+    }
+    // Writes to $4017 control the APU's frame counter, not controller 2
+    // (which only has a *read* port at that address) - not implemented
+    // here (no APU), so intentionally ignored.
 }
 
 /**
