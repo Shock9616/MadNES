@@ -1,4 +1,6 @@
 #include "6502.h"
+#include "apu.h"
+#include "audio.h"
 #include "cartridge.h"
 #include "controller.h"
 #include "logger.h"
@@ -51,6 +53,14 @@ static void triggerNMI(uint8_t** mem, Processor* processor);
 static void handleControllerPreRead(Controller* p1, Controller* p2, uint8_t* mem, uint16_t addr);
 static void handleControllerPostWrite(Controller* p1, Controller* p2, uint8_t* mem, uint16_t addr);
 
+// --- Audio pipeline glue -------------------------------------------------
+//
+// Same pattern again: $4000-$4013 and $4015 are APU registers, and $4017
+// doubles as the APU's frame-counter control on writes (while still being
+// controller 2's read port, handled above).
+static void handleApuPreRead(APU* apu, uint8_t* mem, uint16_t addr);
+static void handleApuPostWrite(APU* apu, uint8_t* mem, uint16_t addr);
+
 #ifndef TEST
 
 int main(int argc, char** argv) {
@@ -79,6 +89,12 @@ int main(int argc, char** argv) {
     Controller controller2;
     controllerInit(&controller1);
     controllerInit(&controller2);
+
+    // Initialize APU and audio output
+    APU apu;
+    apuInit(&apu);
+    Audio audio = {0};
+    bool audio_ready = false;
 
     // Initialize Cartridge
     Cartridge cartridge;
@@ -233,6 +249,13 @@ int main(int argc, char** argv) {
             video_ready = true;
         }
 
+        if (audioInit(&audio) != 0) {
+            printLog("APU", "Failed to initialize audio output; continuing silent", "WARN");
+            audio_ready = false;
+        } else {
+            audio_ready = true;
+        }
+
         printf("\n");
         char* prg_start_msg;
         asprintf(&prg_start_msg, "Beginning program execution at $%04x", processor.PC);
@@ -296,6 +319,7 @@ int main(int argc, char** argv) {
             if (has_mem_addr && isReadMnemonic(instr.name)) {
                 handlePpuPreRead(&ppu, memory, mem_addr);
                 handleControllerPreRead(&controller1, &controller2, memory, mem_addr);
+                handleApuPreRead(&apu, memory, mem_addr);
             }
 
             executeInstruction(instr, &memory, &processor);
@@ -307,6 +331,7 @@ int main(int argc, char** argv) {
             if (has_mem_addr && isWriteMnemonic(instr.name)) {
                 dma_stall_cycles = handlePpuPostWrite(&ppu, memory, mem_addr, cpu_cycles);
                 handleControllerPostWrite(&controller1, &controller2, memory, mem_addr);
+                handleApuPostWrite(&apu, memory, mem_addr);
             }
 
             // Add additional processor cycles if the instruction crosses a page
@@ -314,6 +339,7 @@ int main(int argc, char** argv) {
 
             for (int i = 0; i < instr.cycles; i++) {
                 cpu_cycles++;
+                apuStep(&apu);
 
                 for (int j = 0; j < 3; j++) {
                     // Step PPU cycle
@@ -334,6 +360,7 @@ int main(int argc, char** argv) {
             // instruction.
             for (int i = 0; i < dma_stall_cycles; i++) {
                 cpu_cycles++;
+                apuStep(&apu);
 
                 for (int j = 0; j < 3; j++) {
                     ppuStep(&ppu);
@@ -346,6 +373,39 @@ int main(int argc, char** argv) {
             }
 
             if (ppu.frame_ready) {
+                // Hand this frame's audio to SDL *before* touching video.
+                // audioQueueSamples' whole underrun-avoidance scheme (the
+                // lead-buffer cushion in audio.c) is sized around audio
+                // being delivered on a steady ~16.6ms cadence, but
+                // videoPresentFrame below is not a cheap, fixed-cost call -
+                // it uploads a texture, clears/draws the renderer, and then
+                // (with vsync on, which is what we actually want for
+                // tear-free output) blocks until the display/compositor
+                // says the next frame can go out. That wait, plus ordinary
+                // GPU-driver/compositor scheduling overhead, varies from
+                // frame to frame for reasons that have nothing to do with
+                // our own timing (desktop compositors routinely miss a
+                // vblank here and there under normal load). With audio
+                // queued *after* video, every one of those variances sits
+                // directly in front of that frame's audio delivery, so it
+                // doesn't take much for a slightly-slow present to eat
+                // through the cushion and trigger the pause/rebuild cycle
+                // in audio.c - which is exactly the popping described,
+                // and it recurs constantly rather than rarely because video
+                // presentation runs this same risk on *every single frame*,
+                // not just occasionally. Queuing audio first means the
+                // frame's samples are safely handed off before any of that
+                // video-side variability has a chance to delay them, so
+                // audio delivery timing no longer depends on how long
+                // presentation happens to take that frame.
+                if (audio_ready) {
+                    // Drain whatever the APU generated over the frame just
+                    // finished and hand it off to SDL for playback.
+                    static float sample_scratch[APU_BUFFER_CAPACITY];
+                    size_t n = apuGetSamples(&apu, sample_scratch, APU_BUFFER_CAPACITY);
+                    audioQueueSamples(&audio, sample_scratch, n);
+                }
+
                 if (video_ready) {
                     videoPresentFrame(&video, ppu.framebuffer);
 
@@ -385,6 +445,13 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Tear down audio before video: videoDestroy() calls the global
+        // SDL_Quit(), which shuts down every SDL subsystem at once
+        // (including audio), so the audio stream/device needs to be closed
+        // on its own first rather than after that happens.
+        if (audio_ready) {
+            audioDestroy(&audio);
+        }
         if (video_ready) {
             videoDestroy(&video);
         }
@@ -653,8 +720,37 @@ static void handleControllerPostWrite(Controller* p1, Controller* p2, uint8_t* m
         controllerWrite(p2, mem[addr]);
     }
     // Writes to $4017 control the APU's frame counter, not controller 2
-    // (which only has a *read* port at that address) - not implemented
-    // here (no APU), so intentionally ignored.
+    // (which only has a *read* port at that address) - see
+    // handleApuPostWrite below.
+}
+
+/**
+ * Before the CPU reads $4015 (the only readable APU register - status/
+ * length-counter-active bits), replace the byte it's about to read with the
+ * current value, since the CPU core has no concept of memory-mapped I/O.
+ *
+ * @param apu - The APU being read from
+ * @param mem - The byte array serving as system memory
+ * @param addr - The memory address the CPU is about to read
+ */
+static void handleApuPreRead(APU* apu, uint8_t* mem, uint16_t addr) {
+    if (addr == 0x4015) {
+        mem[addr] = apuReadStatus(apu);
+    }
+}
+
+/**
+ * After the CPU writes a byte to an APU register, forward it on to the APU,
+ * since the CPU core has no concept of memory-mapped I/O.
+ *
+ * @param apu - The APU being written to
+ * @param mem - The byte array serving as system memory
+ * @param addr - The memory address the CPU just wrote to
+ */
+static void handleApuPostWrite(APU* apu, uint8_t* mem, uint16_t addr) {
+    if ((addr >= 0x4000 && addr <= 0x4013) || addr == 0x4015 || addr == 0x4017) {
+        apuWriteRegister(apu, addr, mem[addr]);
+    }
 }
 
 /**
