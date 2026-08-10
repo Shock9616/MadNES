@@ -8,6 +8,32 @@ got me thinking: could I adapt/expand this concept to make an emulator for a
 game console? Well this is my attempt at exactly that. I'm going to attempt to
 implement an NES emulator from scratch in C.
 
+## Project Update
+
+As you can probably tell from the git history here, I have not worked on this
+project in a long time until recently. This is largely due to the fact that
+researching NES graphics turned out to be a lot more complicated than I had the
+time and energy for. However I still really wanted to be able to test out the
+CPU emulation side of things, so I have recently decided to vibecode the PPU,
+APU, and player input parts of the emulator so that the parts that I did work on
+are usable besides just printing out CPU instructions.
+
+As of today, the emulator is _technically_ fully functional, but not on the main
+branch. I still want to do all my research and implement all of these things
+myself at some point, I just don't know when that is, so I have relegated the
+working vibecoded project to its own
+[vibecoded](https://github.com/Shock9616/MadNES/tree/vibecoded) branch to keep
+it isolated from the parts of the project that are entirely my code. I also have
+not and will not look at the generated code at all, so that when I do get around
+to implementing everything myself, it will be entirely my code and not
+influenced by the LLM's decisions.
+
+All this to say, if you want to try the project out for yourself, clone the
+repository, checkout the vibecoded branch, and then continue with
+building/running as usual. The main branch will still build/run, but it will not
+show graphics, play audio, or accept input until I implement that functionality
+myself sometime in the future.
+
 ## Goals of this project
 
 This is a very ambitious project, so only time will tell how far I actually get,
@@ -104,3 +130,15 @@ and you'll get and output like this:
 This output shows the contents of the A, X, and Y registers, the Stack Pointer
 (SP), the Program Counter (PC), and the processor status flags, allowing you to
 verify that the program at least did _something_.
+
+Finally, if you want to run the emulator in its entirety, use the -e flag like
+this:
+
+```
+./build/bin/nes -e /path/to/rom/file.nes
+```
+
+You can also add `-i` at the end to print out all CPU instructions being run,
+however this adds _significant_ overhead and slows the emulator way down, so
+don't do this unless you're more interested in the code being run than the game
+itself.
